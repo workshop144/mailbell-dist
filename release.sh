@@ -147,7 +147,8 @@ dist_draft() {
 
 # Succeeds if the upstream repository has the tag, released or not.
 upstream_has_tag() {
-  [[ -n $("$GH" api "repos/$upstream/git/ref/tags/$tag" --jq .object.sha 2> /dev/null) ]]
+  # For a missing tag gh prints GitHub's error text, so only a commit ID counts.
+  [[ $("$GH" api "repos/$upstream/git/ref/tags/$tag" --jq .object.sha 2> /dev/null) =~ ^[0-9a-f]{40}$ ]]
 }
 
 signed="$out_dir/$dmg"

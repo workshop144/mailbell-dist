@@ -77,7 +77,12 @@ digest() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 release="$GITHUB/releases/101"
 case "$1 $2" in
   "api repos/test/upstream/releases/tags/"*) [[ "$3 $4" == "--jq .draft" ]] && cat "$GITHUB/upstream-release" ;;
-  "api repos/test/upstream/git/ref/tags/"*) [[ "$3 $4" == "--jq .object.sha" && -e "$GITHUB/upstream-tag" ]] && cat "$GITHUB/upstream-tag" ;;
+  "api repos/test/upstream/git/ref/tags/"*) 
+    # Like the real gh, a missing tag prints the error text and fails.
+    [[ "$3 $4" == "--jq .object.sha" ]]
+    [[ -e "$GITHUB/upstream-tag" ]] || { echo '{"message":"Not Found","status":"404"}'; exit 1; }
+    cat "$GITHUB/upstream-tag"
+    ;;
   "api repos/test/upstream/commits/"*) [[ "$3 $4" == "--jq .sha" ]] && cat "$GITHUB/commit" ;;
   "api repos/test/upstream/compare/main..."*) [[ "$3 $4" == "--jq .status" ]] && cat "$GITHUB/compare" ;;
   "api repos/test/dist") [[ "$3 $4" == "--jq .full_name" ]] && cat "$GITHUB/dist-repo" ;;
