@@ -5,7 +5,7 @@ Signed and notarized builds of [Mailbell](https://github.com/samzong/mailbell), 
 This is not the official build. The source is unchanged; a build from here differs in three ways:
 
 - It is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper warning.
-- Its bundle identifier is `dev.workshop144.mailbell`, so it keeps its own settings and Keychain items next to an official install.
+- Its bundle identifier is `dev.workshop144.mailbell`, so it keeps its own settings. Upstream versions up to 0.0.4 use a fixed Keychain service name, so a 0.0.4 build from here shares `com.samzong.mailbell` in the Keychain with an official install; later versions name the service after the bundle identifier.
 - It signs in to Google with this distribution's own OAuth client.
 
 The official releases are at https://github.com/samzong/mailbell/releases. Mailbell is MIT licensed; see the upstream repository for the license and its authors.
