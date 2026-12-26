@@ -291,7 +291,12 @@ EOF
 state=$(dist_draft)
 if [[ $state == none ]]; then
   "$GH" release create "$tag" --draft --title "Mailbell $version" --notes-file "$notes" --prerelease="$prerelease" > /dev/null
-  state=$(dist_draft)
+  # GitHub can take a few seconds to list a draft it has just created.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    state=$(dist_draft)
+    [[ $state == none ]] || break
+    sleep "${DRAFT_POLL_SECONDS:-3}"
+  done
   [[ $state != none ]] || fail "The draft release for $tag was not created in $dist."
 fi
 read -r release_id draft_digest <<< "$state"
