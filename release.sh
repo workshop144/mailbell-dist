@@ -6,6 +6,9 @@
 #   ./release.sh v0.1.0               build, sign, notarize, upload and publish
 #   ./release.sh v0.1.0 --keep-draft  the same, but leave the release as a draft
 #   ./release.sh v0.1.0 --yes         do not ask before signing
+#   ./release.sh v0.1.0 --from-main   build the head of upstream's main as 0.1.0, for a version
+#                                     that upstream has not tagged; the version is this
+#                                     distribution's own and is written into the app
 #
 # A DMG that an earlier run signed for the same tag, commit and bundle identifier is used again.
 #
@@ -33,16 +36,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 out_dir=${OUT_DIR:-$here/.build/signed}
 [[ $out_dir == /* ]] || out_dir="$PWD/$out_dir"
 
-usage="usage: $0 <tag> [--keep-draft] [--yes]"
+usage="usage: $0 <tag> [--keep-draft] [--yes] [--from-main]"
 [[ $# -ge 1 ]] || fail "$usage"
 tag=$1
 shift
 publish=true
 confirm=true
+from_main=false
 for option; do
   case $option in
     --keep-draft) publish=false ;;
     --yes) confirm=false ;;
+    --from-main) from_main=true ;;
     *) fail "$usage" ;;
   esac
 done
@@ -140,14 +145,37 @@ dist_draft() {
   echo "$id $digest"
 }
 
+# Succeeds if the upstream repository has the tag, released or not.
+upstream_has_tag() {
+  [[ -n $("$GH" api "repos/$upstream/git/ref/tags/$tag" --jq .object.sha 2> /dev/null) ]]
+}
+
+signed="$out_dir/$dmg"
+stamp="$signed.source"
+
 # Everything that can be checked before the build.
-[[ $("$GH" api "repos/$upstream/releases/tags/$tag" --jq .draft 2> /dev/null) == false ]] ||
-  fail "$upstream has not published a release for $tag."
-commit=$(tag_commit)
-[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "Could not read the commit of $tag in $upstream."
-# "behind" or "identical" means that main contains the tagged commit.
+if [[ $from_main == true ]]; then
+  ! upstream_has_tag || fail "$upstream has the tag $tag. Release it without --from-main."
+  # A DMG that was signed earlier for this version keeps its commit, wherever main is now.
+  commit=""
+  if [[ -f $stamp ]]; then
+    read -r kept_tag kept_commit kept_bundle kept_mode < "$stamp" || true
+    [[ "$kept_tag $kept_bundle ${kept_mode:-}" != "$tag $bundle_id main" ]] || commit=$kept_commit
+  fi
+  [[ -n $commit ]] || commit=$("$GH" api "repos/$upstream/commits/main" --jq .sha)
+  source_name="$upstream main"
+  source_line="$tag $commit $bundle_id main"
+else
+  [[ $("$GH" api "repos/$upstream/releases/tags/$tag" --jq .draft 2> /dev/null) == false ]] ||
+    fail "$upstream has not published a release for $tag."
+  commit=$(tag_commit)
+  source_name="$upstream $tag"
+  source_line="$tag $commit $bundle_id"
+fi
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "Could not read the commit of $source_name."
+# "behind" or "identical" means that main contains the commit.
 [[ $("$GH" api "repos/$upstream/compare/main...$commit" --jq .status) =~ ^(behind|identical)$ ]] ||
-  fail "The commit of $tag is not on main of $upstream."
+  fail "The commit of $source_name is not on main of $upstream."
 [[ $("$GH" api "repos/$dist" --jq .full_name 2> /dev/null) == "$dist" ]] ||
   fail "Cannot read the repository $dist."
 dist_draft > /dev/null
@@ -163,20 +191,20 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "Interrupted. Nothing was published." >&2; exit 1' HUP INT TERM
 
-signed="$out_dir/$dmg"
-stamp="$signed.source"
-source_line="$tag $commit $bundle_id"
-
 if [[ -f $signed && -f $stamp && $(cat "$stamp") == "$source_line" ]] && stapler validate "$signed" > /dev/null 2>&1; then
   echo "Using the DMG that was signed on this Mac earlier: $signed"
 else
   rm -f "$signed" "$stamp"
   src="$work/src"
-  echo "Cloning $upstream at $tag..."
-  "$GIT" -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "https://github.com/$upstream.git" "$src"
-  [[ $("$GIT" -C "$src" rev-parse HEAD) == "$commit" ]] || fail "The clone is not at the commit that GitHub lists for $tag."
-  [[ ! -e "$src/.env" ]] || fail "The tag contains a .env file, which would change the build."
-  [[ $(read_plist "$src/Resources/Info.plist" CFBundleShortVersionString) == "${version%%-*}" ]] ||
+  ref=$tag
+  [[ $from_main == false ]] || ref=main
+  echo "Cloning $source_name..."
+  "$GIT" -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" "https://github.com/$upstream.git" "$src"
+  [[ $("$GIT" -C "$src" rev-parse HEAD) == "$commit" ]] ||
+    fail "The clone is not at the commit that GitHub lists for $source_name. If main moved, run this again."
+  [[ ! -e "$src/.env" ]] || fail "The source contains a .env file, which would change the build."
+  # A tag must carry its own version. A build of main gets the version further down.
+  [[ $from_main == true || $(read_plist "$src/Resources/Info.plist" CFBundleShortVersionString) == "${version%%-*}" ]] ||
     fail "The app version in the source does not match $tag."
 
   # The build sees the OAuth client and nothing else from this shell.
@@ -216,14 +244,19 @@ else
   [[ -f "$app/Contents/MacOS/Mailbell" && ! -L "$app/Contents/MacOS/Mailbell" ]] || fail "The app has no executable."
   [[ $(read_plist "$plist" CFBundleIdentifier) == "$upstream_bundle_id" ]] ||
     fail "The app has an unexpected bundle identifier."
-  [[ $(read_plist "$plist" CFBundleShortVersionString) == "${version%%-*}" ]] ||
-    fail "The app version does not match $tag."
+  if [[ $from_main == true ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version%%-*}" "$plist"
+  else
+    [[ $(read_plist "$plist" CFBundleShortVersionString) == "${version%%-*}" ]] ||
+      fail "The app version does not match $tag."
+  fi
   [[ $(read_plist "$plist" MailbellGoogleClientID) == "$client_id" ]] ||
     fail "The app does not carry this distribution's OAuth client ID."
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$plist"
 
   echo
-  echo "Source:     $upstream $tag at commit $commit, on main"
+  echo "Source:     $source_name at commit $commit, on main"
+  [[ $from_main == false ]] || echo "Version:    $version, set by this distribution; $upstream has no tag $tag"
   echo "Bundle ID:  $bundle_id"
   echo "Identity:   $identity"
   echo "Release to: $dist"
@@ -274,9 +307,13 @@ fi
 sha=$(shasum -a 256 "$signed" | cut -d ' ' -f 1)
 
 notes="$work/notes.md"
+main_note=""
+[[ $from_main == false ]] || main_note="
+$upstream has not released $version. This build is the main branch at commit \`${commit:0:7}\`, and the version number is this distribution's own.
+"
 cat > "$notes" << EOF
-Mailbell $version, built by Workshop 144 from [$upstream $tag](https://github.com/$upstream/tree/$commit).
-
+Mailbell $version, built by Workshop 144 from [$source_name](https://github.com/$upstream/tree/$commit).
+$main_note
 This is not the official build. It differs from it in three ways:
 
 - It is signed with a Developer ID and notarized by Apple, so it opens without a Gatekeeper warning.
@@ -308,7 +345,11 @@ fi
 
 [[ $(dist_draft) == "$release_id sha256:$sha" ]] ||
   fail "The draft release in $dist does not hold the signed DMG. It was not published."
-[[ $(tag_commit) == "$commit" ]] || fail "Tag $tag moved in $upstream while this ran. The release was not published."
+if [[ $from_main == true ]]; then
+  ! upstream_has_tag || fail "$upstream got the tag $tag while this ran. The release was not published."
+else
+  [[ $(tag_commit) == "$commit" ]] || fail "Tag $tag moved in $upstream while this ran. The release was not published."
+fi
 
 if [[ $publish == false ]]; then
   "$GH" api --method PATCH "repos/$dist/releases/$release_id" -F "body=@$notes" > /dev/null

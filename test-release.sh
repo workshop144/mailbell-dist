@@ -77,6 +77,7 @@ digest() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 release="$GITHUB/releases/101"
 case "$1 $2" in
   "api repos/test/upstream/releases/tags/"*) [[ "$3 $4" == "--jq .draft" ]] && cat "$GITHUB/upstream-release" ;;
+  "api repos/test/upstream/git/ref/tags/"*) [[ "$3 $4" == "--jq .object.sha" && -e "$GITHUB/upstream-tag" ]] && cat "$GITHUB/upstream-tag" ;;
   "api repos/test/upstream/commits/"*) [[ "$3 $4" == "--jq .sha" ]] && cat "$GITHUB/commit" ;;
   "api repos/test/upstream/compare/main..."*) [[ "$3 $4" == "--jq .status" ]] && cat "$GITHUB/compare" ;;
   "api repos/test/dist") [[ "$3 $4" == "--jq .full_name" ]] && cat "$GITHUB/dist-repo" ;;
@@ -276,7 +277,7 @@ called "release create v9.9.9 --draft --title Mailbell 9.9.9 --notes-file .* --p
   fail "The draft release was not created."
 called "release upload v9.9.9 $OUT_DIR/$dmg --clobber$" || fail "The signed DMG was not uploaded."
 called "spctl --assess --type open --context context:primary-signature .*/$dmg$" || fail "Gatekeeper did not check the DMG."
-writes=$(grep "^gh .*test/upstream" "$calls" | grep -vc "^gh api repos/test/upstream/[a-z]*/[^ ]* --jq " || true)
+writes=$(grep "^gh .*test/upstream" "$calls" | grep -vc "^gh api repos/test/upstream/[a-z/]*/[^ ]* --jq " || true)
 if [[ $writes -ne 0 ]]; then
   fail "Something other than a read was sent to the upstream repository."
 fi
@@ -373,6 +374,54 @@ called "PATCH repos/test/dist/releases/101 -F draft=false -F prerelease=true -f 
   fail "The prerelease was not published as a prerelease that leaves Latest alone."
 called "release create v9.9.9-rc.1 .* --prerelease=true$" || fail "The prerelease draft was not marked as one."
 [[ ! -e "$OUT_DIR/mailbell.rb" ]] || fail "A prerelease wrote a cask."
+
+# --from-main builds the head of main under a version that upstream has not tagged, writes that
+# version into the app, and says so in the notes. A later run publishes the DMG it signed, even
+# after main has moved.
+start v10.0.0
+rm "$github/upstream-release"
+run v10.0.0 --yes --from-main --keep-draft || fail "Releasing main under a new version failed."
+called "^git .*clone --quiet --depth 1 --branch main https://github.com/test/upstream.git " || fail "main was not cloned."
+called "^gh api repos/test/upstream/commits/main --jq .sha$" || fail "The head of main was not read."
+! called "releases/tags/v10.0.0" || fail "An upstream release was looked up for a build of main."
+grep -q "has not released 10.0.0" "$release/body" || fail "The notes do not say that upstream has not released the version."
+grep -q "test/upstream main" "$release/body" || fail "The notes do not name main as the source."
+mkdir "$mount"
+hdiutil attach "$OUT_DIR/$dmg" -readonly -nobrowse -noautoopen -mountpoint "$mount" -quiet
+[[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$mount/Mailbell.app/Contents/Info.plist") == 10.0.0 ]] ||
+  fail "The app built from main does not carry the new version."
+codesign --verify --deep --strict "$mount/Mailbell.app" || fail "The app built from main does not verify."
+hdiutil detach "$mount" -quiet
+rmdir "$mount"
+: > "$calls"
+echo 2222222222222222222222222222222222222222 > "$github/commit"
+run v10.0.0 --yes --from-main || fail "Publishing the kept build of main failed."
+published || fail "The kept build of main was not published."
+! called "^make " || fail "The build of main was built again after main moved."
+grep -q "v10.0.0 $commit dev.workshop144.mailbell main" "$OUT_DIR/$dmg.source" || fail "The stamp of the build of main is wrong."
+
+start v10.0.0
+rm "$github/upstream-release"
+echo "$commit" > "$github/upstream-tag"
+refuses_unbuilt "upstream has the tag" "has the tag v10.0.0" v10.0.0 --yes --from-main
+
+start v10.0.0
+rm "$github/upstream-release"
+echo 0000000000000000000000000000000000000000 > "$github/cloned-commit"
+refuses_unsigned "main moved before the clone" "If main moved, run this again" v10.0.0 --yes --from-main
+
+start v10.0.0
+rm "$github/upstream-release"
+if MID_RUN="echo $commit > '$github/upstream-tag'" run v10.0.0 --yes --from-main; then
+  fail "release.sh passed although upstream tagged the version while it ran."
+fi
+grep -q "got the tag v10.0.0 while this ran" "$sandbox/log" || fail "release.sh did not report the new upstream tag."
+! published || fail "A build of main was published although upstream tagged the version."
+
+# A build of main does not stand in for a tag: without --from-main the upstream release is required.
+start v10.0.0
+rm "$github/upstream-release"
+refuses_unbuilt "upstream has no release" "has not published a release" v10.0.0 --yes
 
 # Without --yes the script asks, and signs only after "y".
 start v9.9.9

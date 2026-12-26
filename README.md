@@ -28,6 +28,14 @@ The script:
 6. Creates a draft release here, uploads the DMG, checks its digest and that the upstream tag has not moved, and publishes.
 7. For a stable tag, writes the cask for the Homebrew tap to `.build/signed/mailbell.rb`.
 
+To ship what is on upstream's `main` before upstream tags it, pick the version yourself:
+
+```bash
+./release.sh v0.1.0 --from-main
+```
+
+This builds the head of `main`, writes the version into the app, and says in the release notes that upstream has not released it. It refuses a version that upstream has tagged. If upstream tags that version later, this repository already has a release of that name, so the tagged build needs the next version number here.
+
 It never writes to the upstream repository and never replaces a published release. `--keep-draft` stops before publishing and `--yes` skips the question. A later run uses the DMG it already signed for the same tag and commit.
 
 The build step runs the Makefile and scripts of the upstream tag on this Mac, so read what the tag changes before running it.
